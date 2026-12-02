@@ -2053,7 +2053,9 @@ async def run_scraper(
 
 
 @app.get("/api/scraper/status")
-async def scraper_status(_admin: dict | None = Depends(_get_optional_admin_user)):
+async def scraper_status(
+    request: Request, _admin: dict | None = Depends(_get_optional_admin_user)
+):
     """Última atualização dos dados para o feed (usado na landing e no dashboard).
 
     PÚBLICO E MINIMALISTA por decisão de segurança: este endpoint é chamado
@@ -2084,6 +2086,11 @@ async def scraper_status(_admin: dict | None = Depends(_get_optional_admin_user)
             "finished_at": last.get("finished_at"),
             "status": last.get("status"),
         }
+        cron_secret = str(getattr(settings, "CRON_SECRET", "") or "")
+        if cron_secret and request.headers.get("x-cron-secret") == cron_secret:
+            # O workflow do GitHub usa isto para anotar a causa (portal vs erro).
+            public_last["note"] = last.get("note")
+            public_last["error"] = last.get("error")
 
     payload = {"active": bool(active), "last_run": public_last}
 
@@ -5102,7 +5109,23 @@ async def _ckan_get(client: httpx.AsyncClient, action: str, params: dict) -> dic
         f"https://data.boston.gov/api/3/action/{action}", params=params
     )
     response.raise_for_status()
-    payload = response.json()
+    content_type = str(response.headers.get("content-type") or "").lower()
+    body = (response.text or "").lstrip()
+    if "html" in content_type or body[:15].lower().startswith(
+        ("<!doctype html", "<html")
+    ):
+        # O portal devolve a status page (OpenGov) em vez de JSON quando esta
+        # em manutencao/indisponivel. Distinguir de "zero linhas" permite ao
+        # run/alertas dizerem que a culpa e' externa.
+        raise RuntimeError(
+            f"portal_unavailable: Boston CKAN devolveu HTML em {action}"
+        )
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise RuntimeError(
+            f"portal_unavailable: Boston CKAN sem JSON em {action}"
+        ) from exc
     if not payload.get("success"):
         raise RuntimeError(
             f"Boston CKAN {action}: {str(payload.get('error'))[:300]}"
@@ -6290,6 +6313,22 @@ async def _scrape_worker(run_id: str, max_cities: int = 8, hours_override: int =
             if not r["error"] and not r["skipped"] and len(r["leads"]) == 0
         ]
         cities_bad = sorted(set(cities_degraded) | set(cities_skipped))
+
+        def _bad_reason(city: str) -> str:
+            err = str(city_results.get(city, {}).get("error") or "").lower()
+            if "portal_unavailable" in err:
+                return "portal indisponível"
+            if "circuit_breaker_open" in err:
+                return "circuit breaker"
+            if "nenhum registo devolvido" in err:
+                return "sem registos"
+            return "erro"
+
+        bad_labels = [f"{c} ({_bad_reason(c)})" for c in cities_bad]
+        portal_down = any(
+            "portal_unavailable" in str(r.get("error") or "").lower()
+            for r in city_results.values()
+        )
         if cities_silent:
             logger.warning(
                 "Scraper [run %s]: cidade(s) sem leads neste run: %s",
@@ -6298,14 +6337,17 @@ async def _scrape_worker(run_id: str, max_cities: int = 8, hours_override: int =
 
         if cities_bad:
             logger.error(
-                f"Scraper [run {run_id}] DEGRADADO: {len(cities_bad)}/{len(city_results)} "
-                f"cidade(s) sem producao neste run: {', '.join(cities_bad)}. "
-                f"O run e marcado 'partial', nao 'success'."
+                "Scraper [run %s] %s: %s/%s cidade(s): %s. Run marcado 'partial'.",
+                run_id,
+                "PORTAL EXTERNO INDISPONÍVEL" if portal_down else "DEGRADADO",
+                len(cities_bad),
+                len(city_results),
+                ", ".join(bad_labels),
             )
             run_status = "partial"
             _nota = (
                 f"311 multi-cidade com Circuit Breaker + DLQ + City Health + Webhook | "
-                f"DEGRADADO: {', '.join(cities_bad)}"
+                f"DEGRADADO: {', '.join(bad_labels)}"
             )
         else:
             run_status = "success"

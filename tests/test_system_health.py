@@ -476,8 +476,9 @@ def clean_snapshots():
 async def test_snapshot_insert_list_and_prune(clean_snapshots):
     from backend.services.db import db_service
 
-    old = (NOW - timedelta(days=35)).isoformat()
-    fresh = NOW.isoformat()
+    now_real = datetime.now(timezone.utc)
+    old = (now_real - timedelta(days=35)).isoformat()
+    fresh = now_real.isoformat()
     await db_service.insert_system_health_snapshot(old, "warn", 80, "{}")
     await db_service.insert_system_health_snapshot(fresh, "ok", 100, "{}")
 

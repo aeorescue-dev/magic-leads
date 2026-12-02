@@ -44,7 +44,9 @@ jobs:
           # Se nao tivemos run_id, deriva do run ativo no status
           if [ -z "$run_id" ]; then
             st=$(curl --retry 3 --retry-delay 10 --retry-all-errors \
-              -sS -m 30 "https://magic-leads-production.up.railway.app/api/scraper/status") || true
+              -sS -m 30 \
+              -H "X-Cron-Secret: ${{ secrets.CRON_SECRET }}" \
+              "https://magic-leads-production.up.railway.app/api/scraper/status") || true
             echo "status: $st"
             run_id=$(echo "$st" | jq -r '.running | keys[0] // empty')
             echo "run_id derivado: ${run_id:-<nenhum ativo>}"
@@ -54,7 +56,9 @@ jobs:
           for i in $(seq 1 55); do
             sleep 60
             st=$(curl --retry 3 --retry-delay 10 --retry-all-errors \
-              -sS -m 30 "https://magic-leads-production.up.railway.app/api/scraper/status") || true
+              -sS -m 30 \
+              -H "X-Cron-Secret: ${{ secrets.CRON_SECRET }}" \
+              "https://magic-leads-production.up.railway.app/api/scraper/status") || true
             if [ "$(echo "$st" | jq -r '.active')" = "false" ]; then
               echo "Scraper concluido:"
               echo "$st"
@@ -63,6 +67,17 @@ jobs:
                 echo "Status final do run: success"
                 exit 0
               fi
+              if [ "$lstatus" = "partial" ]; then
+                # Cidade/fonte degradada (ex.: portal externo em baixo). Nao e'
+                # falha do workflow; a Control Tower continua a sinalizar.
+                note=$(echo "$st" | jq -r '.last_run.note // "run parcial"')
+                err=$(echo "$st" | jq -r '.last_run.error // empty')
+                detail="${note}${err:+ | $err}"
+                echo "::warning title=Scraper parcial (fonte externa)::${detail}"
+                echo "Run degradado, nao falha do workflow: ${detail}"
+                exit 0
+              fi
+              echo "::error title=Scraper falhou::status=$lstatus"
               echo "ERRO: o run do scraper terminou com status '$lstatus'."
               echo "O workflow e marcado como falhado para nao mascarar a falha."
               exit 1
