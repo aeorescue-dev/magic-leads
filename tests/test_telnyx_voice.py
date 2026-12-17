@@ -98,7 +98,7 @@ def _seed_showcase() -> None:
                 (
                     f"pytest-telnyx-{idx}",
                     f"{200 + idx} Test Street",
-                    NOW.isoformat(),
+                    datetime.now(timezone.utc).isoformat(),
                 ),
             )
         conn.commit()
@@ -870,7 +870,7 @@ def test_email_fallback_cidade_usa_escopo_neutro(monkeypatch):
                 (
                     f"pytest-telnyx-dallas-{idx}",
                     f"{600 + idx} Dallas Ave",
-                    NOW.isoformat(),
+                    datetime.now(timezone.utc).isoformat(),
                 ),
             )
         conn.commit()

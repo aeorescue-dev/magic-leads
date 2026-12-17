@@ -93,7 +93,8 @@ def _seed_lead(city: str, state: str, category: str, zip_code: str, idx: int) ->
                 state,
                 zip_code,
                 category,
-                NOW.isoformat(),
+                # Data real: o guard de frescura da vitrine compara com o agora.
+                datetime.now(timezone.utc).isoformat(),
             ),
         )
         conn.commit()
